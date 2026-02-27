@@ -1,0 +1,132 @@
+//@version=6
+indicator("Fractal Nexus", overlay=true, max_lines_count=500, max_labels_count=500)
+
+// =========================================================================
+// 1. NATIVE TREND ENGINE 
+// =========================================================================
+grp_trend   = "Fractal Nexus: Trend Engine"
+atrPeriod   = input.int(10, title="ATR Period", group=grp_trend)
+atrMult     = input.float(2.0, title="ATR Multiplier", step=0.1, group=grp_trend)
+baselineLen = input.int(50, title="Main Blue Line (EMA)", group=grp_trend)
+
+grp_tf = "Fractal Nexus: Institutional Setup"
+strictMTF = input.bool(true, title="Enable MTF Sync (1H + 15m + 5m)", group=grp_tf)
+
+// =========================================================================
+// 2. MTF TREND LINES (TOGGLES TO PREVENT CHART SQUASHING)
+// =========================================================================
+grp_lines = "Fractal Nexus: MTF Trend Lines"
+show_4h  = input.bool(false, title="Show 4H Trend Line", group=grp_lines)
+show_1h  = input.bool(true,  title="Show 1H Trend Line", group=grp_lines)
+show_15m = input.bool(true,  title="Show 15M Trend Line", group=grp_lines)
+show_5m  = input.bool(true,  title="Show 5M Trend Line", group=grp_lines)
+
+// =========================================================================
+// 3. STRUCTURAL RISK MANAGEMENT
+// =========================================================================
+grp_risk    = "Fractal Nexus: Risk Management"
+rrRatioStr  = input.string("1:2", title="Risk to Reward Ratio", options=["1:1", "1:1.5", "1:2", "1:3"], group=grp_risk)
+swingLength = input.int(15, title="Swing Lookback (Candles)", group=grp_risk)
+lineLength  = input.int(10, title="Target Line Length (Bars)", group=grp_risk)
+
+rr_ratio = rrRatioStr == "1:1" ? 1.0 : rrRatioStr == "1:1.5" ? 1.5 : rrRatioStr == "1:2" ? 2.0 : 3.0
+
+// =========================================================================
+// 4. CORE CALCULATIONS & MTF SCANNER
+// =========================================================================
+get_st_data() => 
+    [val, dir] = ta.supertrend(atrMult, atrPeriod)
+    corrected_dir = dir == -1 ? 1 : -1
+    [val, corrected_dir]
+
+[st_1m_val,  trend_1m]  = get_st_data()
+[st_5m_val,  trend_5m]  = request.security(syminfo.tickerid, "5",   get_st_data(), lookahead=barmerge.lookahead_off) 
+[st_15m_val, trend_15m] = request.security(syminfo.tickerid, "15",  get_st_data(), lookahead=barmerge.lookahead_off) 
+[st_1h_val,  trend_1h]  = request.security(syminfo.tickerid, "60",  get_st_data(), lookahead=barmerge.lookahead_off) 
+[st_4h_val,  trend_4h]  = request.security(syminfo.tickerid, "240", get_st_data(), lookahead=barmerge.lookahead_off) 
+[_,          trend_1d]  = request.security(syminfo.tickerid, "D",   get_st_data(), lookahead=barmerge.lookahead_off) 
+
+baselineEMA = ta.ema(close, baselineLen)
+trendChanged = trend_1m != trend_1m[1]
+
+htf_bull = trend_1h == 1 and trend_15m == 1 and trend_5m == 1
+htf_bear = trend_1h == -1 and trend_15m == -1 and trend_5m == -1
+
+isLong  = trendChanged and trend_1m == 1  and close > baselineEMA and (not strictMTF or htf_bull)
+isShort = trendChanged and trend_1m == -1 and close < baselineEMA and (not strictMTF or htf_bear)
+
+// =========================================================================
+// 5. PLOTTING MTF TREND LINES
+// =========================================================================
+plot(show_4h ? st_4h_val : na, title="4H Trend", color=trend_4h == 1 ? color.new(color.green, 40) : color.new(color.red, 40), linewidth=2, style=plot.style_stepline)
+plot(show_1h ? st_1h_val : na, title="1H Trend", color=trend_1h == 1 ? color.new(color.green, 20) : color.new(color.red, 20), linewidth=2, style=plot.style_stepline)
+plot(show_15m ? st_15m_val : na, title="15M Trend", color=trend_15m == 1 ? color.new(#00ffaa, 0) : color.new(#ff00aa, 0), linewidth=1, style=plot.style_stepline)
+plot(show_5m ? st_5m_val : na, title="5M Trend", color=trend_5m == 1 ? color.new(#00ffff, 0) : color.new(#ffaa00, 0), linewidth=1, style=plot.style_stepline)
+
+// =========================================================================
+// 6. STOP LOSS & TAKE PROFIT MATH
+// =========================================================================
+var float entryPrice = na
+var float slPrice    = na
+var float tpPrice    = na
+
+swingLow  = ta.lowest(low, swingLength)
+swingHigh = ta.highest(high, swingLength)
+
+if isLong
+    entryPrice := close
+    slPrice    := swingLow[1] 
+    tpPrice    := entryPrice + ((entryPrice - slPrice) * rr_ratio) 
+
+if isShort
+    entryPrice := close
+    slPrice    := swingHigh[1] 
+    tpPrice    := entryPrice - ((slPrice - entryPrice) * rr_ratio) 
+
+// =========================================================================
+// 7. SMC PROJECTION LINES & VISUALS (WITH TRIANGLES)
+// =========================================================================
+buyColor  = color.new(#00ff00, 0)
+sellColor = color.new(#ff0000, 0)
+tpColor   = color.new(#00ff00, 30)
+slColor   = color.new(#ff0000, 30)
+
+plot(baselineEMA, title="Main Blue Line", color=color.new(color.blue, 0), linewidth=3)
+
+// The Triangles
+plotshape(isLong,  title="Buy Triangle",  style=shape.triangleup,   location=location.belowbar, color=buyColor,  size=size.small)
+plotshape(isShort, title="Sell Triangle", style=shape.triangledown, location=location.abovebar, color=sellColor, size=size.small)
+
+if isLong
+    label.new(bar_index, low - ta.atr(14)*1.5, text="BUY", color=buyColor, textcolor=color.white, style=label.style_label_up, size=size.small)
+    line.new(bar_index, tpPrice, bar_index + lineLength, tpPrice, color=tpColor, width=2, style=line.style_solid)
+    label.new(bar_index + lineLength, tpPrice, text="TP", color=color.new(color.black,100), textcolor=tpColor, style=label.style_none, size=size.small)
+    line.new(bar_index, slPrice, bar_index + lineLength, slPrice, color=slColor, width=2, style=line.style_solid)
+    label.new(bar_index + lineLength, slPrice, text="SL", color=color.new(color.black,100), textcolor=slColor, style=label.style_none, size=size.small)
+
+if isShort
+    label.new(bar_index, high + ta.atr(14)*1.5, text="SELL", color=sellColor, textcolor=color.white, style=label.style_label_down, size=size.small)
+    line.new(bar_index, tpPrice, bar_index + lineLength, tpPrice, color=tpColor, width=2, style=line.style_solid)
+    label.new(bar_index + lineLength, tpPrice, text="TP", color=color.new(color.black,100), textcolor=tpColor, style=label.style_none, size=size.small)
+    line.new(bar_index, slPrice, bar_index + lineLength, slPrice, color=slColor, width=2, style=line.style_solid)
+    label.new(bar_index + lineLength, slPrice, text="SL", color=color.new(color.black,100), textcolor=slColor, style=label.style_none, size=size.small)
+
+// =========================================================================
+// 8. DASHBOARD
+// =========================================================================
+var table mtfBoard = table.new(position.top_right, 2, 7, border_width = 1)
+if barstate.islast
+    table.cell(mtfBoard, 0, 0, "Fractal Nexus", text_color=color.white, bgcolor=color.gray)
+    table.cell(mtfBoard, 1, 0, "Status", text_color=color.white, bgcolor=color.gray)
+    table.cell(mtfBoard, 0, 1, "1D", text_color=color.white, bgcolor=color.black)
+    table.cell(mtfBoard, 1, 1, trend_1d == 1 ? "BULL" : "BEAR", text_color=color.white, bgcolor=trend_1d == 1 ? color.green : color.red)
+    table.cell(mtfBoard, 0, 2, "4H", text_color=color.white, bgcolor=color.black)
+    table.cell(mtfBoard, 1, 2, trend_4h == 1 ? "BULL" : "BEAR", text_color=color.white, bgcolor=trend_4h == 1 ? color.green : color.red)
+    table.cell(mtfBoard, 0, 3, "1H", text_color=color.white, bgcolor=color.black)
+    table.cell(mtfBoard, 1, 3, trend_1h == 1 ? "BULL" : "BEAR", text_color=color.white, bgcolor=trend_1h == 1 ? color.green : color.red)
+    table.cell(mtfBoard, 0, 4, "15M", text_color=color.white, bgcolor=color.black)
+    table.cell(mtfBoard, 1, 4, trend_15m == 1 ? "BULL" : "BEAR", text_color=color.white, bgcolor=trend_15m == 1 ? color.green : color.red)
+    table.cell(mtfBoard, 0, 5, "5M", text_color=color.white, bgcolor=color.black)
+    table.cell(mtfBoard, 1, 5, trend_5m == 1 ? "BULL" : "BEAR", text_color=color.white, bgcolor=trend_5m == 1 ? color.green : color.red)
+    table.cell(mtfBoard, 0, 6, "1M", text_color=color.white, bgcolor=color.black)
+    table.cell(mtfBoard, 1, 6, trend_1m == 1 ? "BULL" : "BEAR", text_color=color.white, bgcolor=trend_1m == 1 ? color.green : color.red)
