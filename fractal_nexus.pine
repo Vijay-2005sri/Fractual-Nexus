@@ -1,132 +1,729 @@
 //@version=6
-indicator("Fractal Nexus", overlay=true, max_lines_count=500, max_labels_count=500)
+indicator("Fractal Nexus v3", overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=500)
 
-// =========================================================================
-// 1. NATIVE TREND ENGINE 
-// =========================================================================
-grp_trend   = "Fractal Nexus: Trend Engine"
-atrPeriod   = input.int(10, title="ATR Period", group=grp_trend)
-atrMult     = input.float(2.0, title="ATR Multiplier", step=0.1, group=grp_trend)
-baselineLen = input.int(50, title="Main Blue Line (EMA)", group=grp_trend)
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                     1. INPUTS — TREND ENGINE                            ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+grp_trend      = "⚙️ Trend Engine"
+atrPeriod      = input.int(10,   title="ATR Period",                group=grp_trend)
+atrMultBase    = input.float(2.0, title="Base ATR Multiplier",      step=0.1, group=grp_trend)
+baselineLen    = input.int(50,   title="Slow EMA (Baseline)",       group=grp_trend)
+fastEmaLen     = input.int(21,   title="Fast EMA",                  group=grp_trend)
+adaptiveATR    = input.bool(true, title="Dynamic Volatility-Adaptive ATR", group=grp_trend, tooltip="Auto-adjusts SuperTrend sensitivity based on relative volatility. Wider bands in high-vol, tighter in low-vol.")
+adaptSens      = input.float(1.0, title="Adaptation Sensitivity",   minval=0.1, maxval=2.0, step=0.1, group=grp_trend)
 
-grp_tf = "Fractal Nexus: Institutional Setup"
-strictMTF = input.bool(true, title="Enable MTF Sync (1H + 15m + 5m)", group=grp_tf)
+grp_trendvis   = "📐 Trend Visualization"
+showBaseline   = input.bool(true,  title="Show Baseline EMA",       group=grp_trendvis, tooltip="Single clean EMA line for trend reference")
+showSuperTrend = input.bool(true,  title="Show SuperTrend Line",    group=grp_trendvis, tooltip="Dynamic support/resistance step-line from the trend engine")
+showSwingLines = input.bool(true,  title="Show Swing Trend Lines",  group=grp_trendvis, tooltip="Human-style diagonal lines connecting consecutive swing highs and swing lows")
+swingLineColor_hi = input.color(color.new(#ff5252, 30), title="Resistance Line Color", group=grp_trendvis)
+swingLineColor_lo = input.color(color.new(#69f0ae, 30), title="Support Line Color",    group=grp_trendvis)
 
-// =========================================================================
-// 2. MTF TREND LINES (TOGGLES TO PREVENT CHART SQUASHING)
-// =========================================================================
-grp_lines = "Fractal Nexus: MTF Trend Lines"
-show_4h  = input.bool(false, title="Show 4H Trend Line", group=grp_lines)
-show_1h  = input.bool(true,  title="Show 1H Trend Line", group=grp_lines)
-show_15m = input.bool(true,  title="Show 15M Trend Line", group=grp_lines)
-show_5m  = input.bool(true,  title="Show 5M Trend Line", group=grp_lines)
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                     2. INPUTS — MTF SYNC                                ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+grp_tf         = "🔗 Multi-Timeframe Sync"
+strictMTF      = input.bool(true, title="Enable MTF Sync (1H+15m+5m)", group=grp_tf)
 
-// =========================================================================
-// 3. STRUCTURAL RISK MANAGEMENT
-// =========================================================================
-grp_risk    = "Fractal Nexus: Risk Management"
-rrRatioStr  = input.string("1:2", title="Risk to Reward Ratio", options=["1:1", "1:1.5", "1:2", "1:3"], group=grp_risk)
-swingLength = input.int(15, title="Swing Lookback (Candles)", group=grp_risk)
-lineLength  = input.int(10, title="Target Line Length (Bars)", group=grp_risk)
+grp_lines      = "📈 MTF Trend Lines"
+show_4h        = input.bool(false, title="Show 4H Trend Line", group=grp_lines)
+show_1h        = input.bool(false,  title="Show 1H Trend Line", group=grp_lines)
+show_15m       = input.bool(false,  title="Show 15M Trend Line", group=grp_lines)
+show_5m        = input.bool(false,  title="Show 5M Trend Line", group=grp_lines)
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                     3. INPUTS — CONFLUENCE FILTERS                      ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+grp_filters    = "🎯 Confluence Filters"
+useRSI         = input.bool(true,  title="RSI Filter",        group=grp_filters)
+rsiLen         = input.int(14,     title="RSI Length",         group=grp_filters)
+rsiBullMin     = input.float(40.0, title="RSI Min for Longs",  group=grp_filters, tooltip="Longs only fire when RSI > this value")
+rsiBearMax     = input.float(60.0, title="RSI Max for Shorts", group=grp_filters, tooltip="Shorts only fire when RSI < this value")
+useADX         = input.bool(true,  title="ADX Trend Filter",  group=grp_filters)
+adxLen         = input.int(14,     title="ADX Length",         group=grp_filters)
+adxThresh      = input.float(20.0, title="ADX Threshold",     group=grp_filters, tooltip="Only signal when ADX > this (market is trending)")
+useMACD        = input.bool(true,  title="MACD Filter",       group=grp_filters)
+macdFast       = input.int(12,     title="MACD Fast",         group=grp_filters)
+macdSlow       = input.int(26,     title="MACD Slow",         group=grp_filters)
+macdSignal     = input.int(9,      title="MACD Signal",       group=grp_filters)
+useVolume      = input.bool(true,  title="Volume Filter",      group=grp_filters)
+volLen         = input.int(20,     title="Volume SMA Length",   group=grp_filters)
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                     4. INPUTS — CHOPPINESS FILTER                       ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+grp_chop       = "🌊 Choppiness Filter"
+useChop        = input.bool(true,  title="Enable Choppiness Filter", group=grp_chop, tooltip="Suppresses ALL signals when market is choppy/ranging")
+chopLen        = input.int(14,     title="Choppiness Length",        group=grp_chop)
+chopThresh     = input.float(61.8, title="Chop Threshold (Suppress Above)", group=grp_chop, tooltip="Above 61.8 = choppy/ranging. Below 38.2 = strong trend.")
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                     5. INPUTS — RISK MANAGEMENT                         ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+grp_risk       = "🛡️ Risk Management"
+rrRatioStr     = input.string("1:2", title="Risk to Reward Ratio", options=["1:1", "1:1.5", "1:2", "1:3"], group=grp_risk)
+sl_atr_mult    = input.float(1.5, title="SL ATR Multiplier", step=0.1, group=grp_risk, tooltip="How wide to set the stop loss based on ATR")
+max_sl_atr_mult = input.float(3.0, title="Max SL ATR Multiplier", step=0.1, group=grp_risk, tooltip="Maximum allowed stop loss distance (prevents huge stops)")
+swingLength    = input.int(5,   title="Swing Lookback (Candles)",    group=grp_risk)
+useTrailing    = input.bool(true, title="ATR Trailing Stop",          group=grp_risk, tooltip="Dynamic trailing stop that ratchets in your favor")
+trailMult      = input.float(1.5, title="Trailing Stop ATR Mult",    step=0.1, group=grp_risk)
+useMultiTP     = input.bool(true, title="Multi-TP Levels (TP1/TP2/TP3)", group=grp_risk, tooltip="Show 3 take-profit levels at 1x, 1.5x, and full R:R")
 
 rr_ratio = rrRatioStr == "1:1" ? 1.0 : rrRatioStr == "1:1.5" ? 1.5 : rrRatioStr == "1:2" ? 2.0 : 3.0
 
-// =========================================================================
-// 4. CORE CALCULATIONS & MTF SCANNER
-// =========================================================================
-get_st_data() => 
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                     6. INPUTS — SMART MONEY CONCEPTS                    ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+grp_smc        = "🏦 Smart Money Concepts"
+useFVG         = input.bool(true,  title="Show Fair Value Gaps",           group=grp_smc)
+useOB          = input.bool(true,  title="Show Order Blocks",             group=grp_smc, tooltip="Last opposing candle before an impulse move — institutional entry zones")
+obImpulseLen   = input.int(3,      title="OB Impulse Candles",            group=grp_smc)
+useBOS         = input.bool(true,  title="Show BOS / CHoCH",              group=grp_smc)
+pivotLeft      = input.int(10,     title="Pivot Left Bars",               group=grp_smc)
+pivotRight     = input.int(10,     title="Pivot Right Bars",              group=grp_smc)
+useDivergence  = input.bool(true,  title="Show RSI Divergence",           group=grp_smc)
+useLiqSweep    = input.bool(true,  title="Show Liquidity Sweeps",         group=grp_smc, tooltip="Detects stop hunts — price wicks past a key level then closes back inside")
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                     7. INPUTS — VWAP                                    ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+grp_vwap       = "📊 VWAP"
+useVWAP        = input.bool(true, title="Show Session VWAP", group=grp_vwap)
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                     8. INPUTS — SESSION / KILL ZONE                     ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+grp_session    = "🕐 Session Kill Zones"
+useKillZone    = input.bool(false, title="Enable Kill Zone Filter", group=grp_session, tooltip="Only allow signals during high-probability trading sessions")
+londonKZ       = input.session("0200-0500", title="London Kill Zone (EST)", group=grp_session)
+nyKZ           = input.session("0830-1100", title="New York Kill Zone (EST)", group=grp_session)
+asiaKZ         = input.session("2000-2300", title="Asia Kill Zone (EST)", group=grp_session)
+showKZbg       = input.bool(true, title="Highlight Kill Zone Background", group=grp_session)
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                     9. INPUTS — CANDLE PATTERNS                         ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+grp_candle     = "🕯️ Candle Pattern Recognition"
+useCandles     = input.bool(true, title="Detect Key Candle Patterns", group=grp_candle, tooltip="Engulfing, Pin Bar/Hammer, Doji")
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                    10. INPUTS — MARKET REGIME & VISUALS                 ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+grp_regime     = "🎨 Market Regime Visuals"
+useRegimeBG    = input.bool(true,  title="Background Regime Coloring", group=grp_regime, tooltip="Subtle background color: green=bull trend, red=bear trend, gray=range, orange=momentum shift")
+useBarColor    = input.bool(false, title="Candle Bar Coloring by Regime", group=grp_regime)
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                    11. INPUTS — CONFIDENCE                              ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+grp_conf       = "💯 Signal Confidence"
+minConfidence  = input.int(60, title="Min Confidence % to Show Signal", minval=0, maxval=100, group=grp_conf, tooltip="Signals below this confidence are suppressed")
+useNoRepeat    = input.bool(true, title="Disable Repeating Signals", group=grp_conf, tooltip="Prevent consecutive signals in the same direction")
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                   12. CORE CALCULATIONS                                 ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+// --- Dynamic ATR Multiplier ---
+rawATR         = ta.atr(atrPeriod)
+atrMA          = ta.sma(rawATR, 50)
+relativeVol    = nz(rawATR / atrMA, 1.0)
+atrMult        = adaptiveATR ? atrMultBase * math.pow(relativeVol, adaptSens) : atrMultBase
+
+// --- SuperTrend ---
+get_st_data() =>
     [val, dir] = ta.supertrend(atrMult, atrPeriod)
     corrected_dir = dir == -1 ? 1 : -1
     [val, corrected_dir]
 
-[st_1m_val,  trend_1m]  = get_st_data()
-[st_5m_val,  trend_5m]  = request.security(syminfo.tickerid, "5",   get_st_data(), lookahead=barmerge.lookahead_off) 
-[st_15m_val, trend_15m] = request.security(syminfo.tickerid, "15",  get_st_data(), lookahead=barmerge.lookahead_off) 
-[st_1h_val,  trend_1h]  = request.security(syminfo.tickerid, "60",  get_st_data(), lookahead=barmerge.lookahead_off) 
-[st_4h_val,  trend_4h]  = request.security(syminfo.tickerid, "240", get_st_data(), lookahead=barmerge.lookahead_off) 
-[_,          trend_1d]  = request.security(syminfo.tickerid, "D",   get_st_data(), lookahead=barmerge.lookahead_off) 
+get_st_data_base() =>
+    [val, dir] = ta.supertrend(atrMultBase, atrPeriod)
+    corrected_dir = dir == -1 ? 1 : -1
+    [val, corrected_dir]
 
-baselineEMA = ta.ema(close, baselineLen)
+[st_1m_val,  trend_1m]  = get_st_data()
+[st_5m_val,  trend_5m]  = request.security(syminfo.tickerid, "5",   get_st_data_base(), lookahead=barmerge.lookahead_off)
+[st_15m_val, trend_15m] = request.security(syminfo.tickerid, "15",  get_st_data_base(), lookahead=barmerge.lookahead_off)
+[st_1h_val,  trend_1h]  = request.security(syminfo.tickerid, "60",  get_st_data_base(), lookahead=barmerge.lookahead_off)
+[st_4h_val,  trend_4h]  = request.security(syminfo.tickerid, "240", get_st_data_base(), lookahead=barmerge.lookahead_off)
+[_,          trend_1d]  = request.security(syminfo.tickerid, "D",   get_st_data_base(), lookahead=barmerge.lookahead_off)
+
+// --- EMAs ---
+fastEMA   = ta.ema(close, fastEmaLen)
+slowEMA   = ta.ema(close, baselineLen)
+
+// --- RSI ---
+rsiVal    = ta.rsi(close, rsiLen)
+
+// --- ADX (manual) ---
+adx_up    = ta.change(high)
+adx_dn    = -ta.change(low)
+plusDM     = na(adx_up) ? na : (adx_up > adx_dn and adx_up > 0 ? adx_up : 0)
+minusDM    = na(adx_dn) ? na : (adx_dn > adx_up and adx_dn > 0 ? adx_dn : 0)
+trueRange  = ta.tr
+plusDI     = 100 * ta.rma(plusDM, adxLen) / ta.rma(trueRange, adxLen)
+minusDI    = 100 * ta.rma(minusDM, adxLen) / ta.rma(trueRange, adxLen)
+adxDXsum   = math.abs(plusDI - minusDI) / (plusDI + minusDI) * 100
+adxVal     = ta.rma(adxDXsum, adxLen)
+
+// --- MACD ---
+[macdLine, macdSigLine, _macdHist] = ta.macd(close, macdFast, macdSlow, macdSignal)
+macdBull   = macdLine > macdSigLine
+macdBear   = macdLine < macdSigLine
+
+// --- Volume ---
+volSMA     = ta.sma(volume, volLen)
+volHigh    = volume > volSMA
+
+// --- VWAP ---
+vwapVal    = ta.vwap
+
+// --- Choppiness Index ---
+sumTR      = math.sum(ta.tr, chopLen)
+maxHi      = ta.highest(high, chopLen)
+minLo      = ta.lowest(low, chopLen)
+chopRange  = maxHi - minLo
+chopVal    = chopRange > 0 ? 100.0 * math.log10(sumTR / chopRange) / math.log10(chopLen) : 50.0
+isChoppy   = chopVal > chopThresh
+
+// --- Trend Changed ---
 trendChanged = trend_1m != trend_1m[1]
 
-htf_bull = trend_1h == 1 and trend_15m == 1 and trend_5m == 1
-htf_bear = trend_1h == -1 and trend_15m == -1 and trend_5m == -1
+// --- HTF Alignment ---
+htf_bull   = trend_1h == 1 and trend_15m == 1 and trend_5m == 1
+htf_bear   = trend_1h == -1 and trend_15m == -1 and trend_5m == -1
 
-isLong  = trendChanged and trend_1m == 1  and close > baselineEMA and (not strictMTF or htf_bull)
-isShort = trendChanged and trend_1m == -1 and close < baselineEMA and (not strictMTF or htf_bear)
+// --- Session Kill Zone Check ---
+inLondon   = not na(time(timeframe.period, londonKZ, "America/New_York"))
+inNY       = not na(time(timeframe.period, nyKZ,     "America/New_York"))
+inAsia     = not na(time(timeframe.period, asiaKZ,   "America/New_York"))
+inKillZone = inLondon or inNY or inAsia
 
-// =========================================================================
-// 5. PLOTTING MTF TREND LINES
-// =========================================================================
-plot(show_4h ? st_4h_val : na, title="4H Trend", color=trend_4h == 1 ? color.new(color.green, 40) : color.new(color.red, 40), linewidth=2, style=plot.style_stepline)
-plot(show_1h ? st_1h_val : na, title="1H Trend", color=trend_1h == 1 ? color.new(color.green, 20) : color.new(color.red, 20), linewidth=2, style=plot.style_stepline)
-plot(show_15m ? st_15m_val : na, title="15M Trend", color=trend_15m == 1 ? color.new(#00ffaa, 0) : color.new(#ff00aa, 0), linewidth=1, style=plot.style_stepline)
-plot(show_5m ? st_5m_val : na, title="5M Trend", color=trend_5m == 1 ? color.new(#00ffff, 0) : color.new(#ffaa00, 0), linewidth=1, style=plot.style_stepline)
+// --- Candle Components ---
+bodySize   = math.abs(close - open)
+rangeSize  = high - low
+upperWick  = high - math.max(open, close)
+lowerWick  = math.min(open, close) - low
 
-// =========================================================================
-// 6. STOP LOSS & TAKE PROFIT MATH
-// =========================================================================
+// --- Market Regime ---
+mom10      = ta.mom(close, 10)
+isBullTrend = close > slowEMA and mom10 > 0
+isBearTrend = close < slowEMA and mom10 < 0
+isMomShift  = (close > slowEMA and mom10 < 0) or (close < slowEMA and mom10 > 0)
+isRanging   = not isBullTrend and not isBearTrend and not isMomShift
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                   13. MARKET STRUCTURE — BOS / CHoCH                    ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+ph = ta.pivothigh(high, pivotLeft, pivotRight)
+pl = ta.pivotlow(low,   pivotLeft, pivotRight)
+
+var float lastSwingHigh  = na
+var float lastSwingLow   = na
+var int   structureTrend = 0
+
+var float prevSwingHigh  = na
+var float prevSwingLow   = na
+
+// Track bar_index positions of swing points for trend line drawing
+var int lastSwingHighBar  = na
+var int lastSwingLowBar   = na
+var int prevSwingHighBar  = na
+var int prevSwingLowBar   = na
+
+bool isBOS_bull   = false
+bool isBOS_bear   = false
+bool isCHoCH_bull = false
+bool isCHoCH_bear = false
+
+if not na(ph)
+    prevSwingHigh    := lastSwingHigh
+    prevSwingHighBar := lastSwingHighBar
+    lastSwingHigh    := ph
+    lastSwingHighBar := bar_index - pivotRight
+if not na(pl)
+    prevSwingLow     := lastSwingLow
+    prevSwingLowBar  := lastSwingLowBar
+    lastSwingLow     := pl
+    lastSwingLowBar  := bar_index - pivotRight
+
+// Pre-compute crossover/crossunder at global scope (Pine v6 requirement)
+_crossHigh = ta.crossover(close, nz(lastSwingHigh))
+_crossLow  = ta.crossunder(close, nz(lastSwingLow))
+
+if not na(lastSwingHigh) and _crossHigh
+    if structureTrend == 1
+        isBOS_bull := true
+    else
+        isCHoCH_bull := true
+    structureTrend := 1
+
+if not na(lastSwingLow) and _crossLow
+    if structureTrend == -1
+        isBOS_bear := true
+    else
+        isCHoCH_bear := true
+    structureTrend := -1
+
+if useBOS and isBOS_bull
+    label.new(bar_index, low - rawATR * 0.15, "BOS▲", color=color.new(#00e676, 0), textcolor=color.white, style=label.style_label_up, size=size.tiny)
+if useBOS and isBOS_bear
+    label.new(bar_index, high + rawATR * 0.15, "BOS▼", color=color.new(#ff1744, 0), textcolor=color.white, style=label.style_label_down, size=size.tiny)
+if useBOS and isCHoCH_bull
+    label.new(bar_index, low - rawATR * 0.15, "CHoCH▲", color=color.new(#00bfa5, 0), textcolor=color.white, style=label.style_label_up, size=size.tiny)
+if useBOS and isCHoCH_bear
+    label.new(bar_index, high + rawATR * 0.15, "CHoCH▼", color=color.new(#d50000, 0), textcolor=color.white, style=label.style_label_down, size=size.tiny)
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                   14. FAIR VALUE GAP (FVG)                              ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+bool bullFVG = low > high[2]
+bool bearFVG = high < low[2]
+
+if useFVG and bullFVG and trend_1m == 1
+    box.new(bar_index - 2, low, bar_index, high[2], border_color=color.new(#00e676, 80), bgcolor=color.new(#00e676, 92))
+if useFVG and bearFVG and trend_1m == -1
+    box.new(bar_index - 2, low[2], bar_index, high, border_color=color.new(#ff1744, 80), bgcolor=color.new(#ff1744, 92))
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║            15. ORDER BLOCK DETECTION (NEW)                              ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+is_bull_candle(int idx) => close[idx] > open[idx]
+is_bear_candle(int idx) => close[idx] < open[idx]
+
+// Check for bullish impulse (consecutive bull candles after an OB)
+ob_impulse_bull = true
+ob_impulse_bear = true
+for i = 0 to obImpulseLen - 1
+    if not is_bull_candle(i)
+        ob_impulse_bull := false
+    if not is_bear_candle(i)
+        ob_impulse_bear := false
+
+ob_move_up   = obImpulseLen > 0 ? (close - open[obImpulseLen]) / open[obImpulseLen] > 0.001 : false
+ob_move_down = obImpulseLen > 0 ? (open[obImpulseLen] - close) / open[obImpulseLen] > 0.001 : false
+
+// Bullish OB: last bearish candle before bullish impulse
+bool bullOB = is_bear_candle(obImpulseLen) and ob_impulse_bull and ob_move_up
+// Bearish OB: last bullish candle before bearish impulse
+bool bearOB = is_bull_candle(obImpulseLen) and ob_impulse_bear and ob_move_down
+
+if useOB and bullOB
+    box.new(bar_index - obImpulseLen, high[obImpulseLen], bar_index - obImpulseLen + 1, low[obImpulseLen], border_color=color.new(#2979ff, 40), bgcolor=color.new(#2979ff, 85))
+    label.new(bar_index - obImpulseLen, low[obImpulseLen], "OB", color=color.new(#2979ff, 20), textcolor=color.white, style=label.style_label_up, size=size.tiny)
+
+if useOB and bearOB
+    box.new(bar_index - obImpulseLen, high[obImpulseLen], bar_index - obImpulseLen + 1, low[obImpulseLen], border_color=color.new(#ff6d00, 40), bgcolor=color.new(#ff6d00, 85))
+    label.new(bar_index - obImpulseLen, high[obImpulseLen], "OB", color=color.new(#ff6d00, 20), textcolor=color.white, style=label.style_label_down, size=size.tiny)
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║            16. LIQUIDITY SWEEP DETECTION (NEW)                          ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+// Sweep = price wicks past a key level but closes back inside
+bool sweepHigh = not na(lastSwingHigh) and high > lastSwingHigh and close < lastSwingHigh and (upperWick > bodySize * 0.5)
+bool sweepLow  = not na(lastSwingLow)  and low < lastSwingLow  and close > lastSwingLow  and (lowerWick > bodySize * 0.5)
+
+if useLiqSweep and sweepHigh
+    label.new(bar_index, high + rawATR * 0.1, "SWEEP", color=color.new(#e040fb, 0), textcolor=color.white, style=label.style_label_down, size=size.tiny)
+if useLiqSweep and sweepLow
+    label.new(bar_index, low - rawATR * 0.1, "SWEEP", color=color.new(#e040fb, 0), textcolor=color.white, style=label.style_label_up, size=size.tiny)
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                   17. RSI DIVERGENCE DETECTION                          ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+rsiPH   = ta.pivothigh(rsiVal, 5, 5)
+rsiPL   = ta.pivotlow(rsiVal,  5, 5)
+pricePH = ta.pivothigh(high, 5, 5)
+pricePL = ta.pivotlow(low,   5, 5)
+
+var float prevPriceHigh = na
+var float prevRSIHigh   = na
+var float prevPriceLow  = na
+var float prevRSILow    = na
+
+bool bearishDiv = false
+bool bullishDiv = false
+
+if not na(pricePH) and not na(rsiPH)
+    if not na(prevPriceHigh) and not na(prevRSIHigh)
+        if pricePH > prevPriceHigh and rsiPH < prevRSIHigh
+            bearishDiv := true
+    prevPriceHigh := pricePH
+    prevRSIHigh   := rsiPH
+
+if not na(pricePL) and not na(rsiPL)
+    if not na(prevPriceLow) and not na(prevRSILow)
+        if pricePL < prevPriceLow and rsiPL > prevRSILow
+            bullishDiv := true
+    prevPriceLow := pricePL
+    prevRSILow   := rsiPL
+
+if useDivergence and bearishDiv
+    label.new(bar_index - 5, high[5] + rawATR * 0.3, "BEAR\nDIV", color=color.new(#ff6d00, 0), textcolor=color.white, style=label.style_label_down, size=size.tiny)
+if useDivergence and bullishDiv
+    label.new(bar_index - 5, low[5] - rawATR * 0.3, "BULL\nDIV", color=color.new(#00c853, 0), textcolor=color.white, style=label.style_label_up, size=size.tiny)
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║            18. CANDLE PATTERN RECOGNITION (NEW)                         ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+safeBody  = math.max(bodySize, syminfo.mintick)
+safeRange = math.max(rangeSize, syminfo.mintick)
+
+// Doji — body < 10% of range
+bool isDoji = bodySize <= (rangeSize * 0.1) and rangeSize > 0
+
+// Hammer/Pin Bar (bullish) — long lower wick, small upper wick
+bool isHammer = (lowerWick >= 2.0 * safeBody) and (upperWick <= 0.5 * safeBody) and (bodySize <= rangeSize * 0.35)
+
+// Shooting Star (bearish) — long upper wick, small lower wick
+bool isShootingStar = (upperWick >= 2.0 * safeBody) and (lowerWick <= 0.5 * safeBody) and (bodySize <= rangeSize * 0.35)
+
+// Bullish Engulfing
+bool isBullEngulfing = close > open and close[1] < open[1] and close >= open[1] and open <= close[1] and bodySize > bodySize[1]
+
+// Bearish Engulfing
+bool isBearEngulfing = close < open and close[1] > open[1] and close <= open[1] and open >= close[1] and bodySize > bodySize[1]
+
+if useCandles and isDoji
+    label.new(bar_index, high + rawATR * 0.1, "✚", color=color.new(#9e9e9e, 0), textcolor=color.white, style=label.style_none, size=size.tiny)
+if useCandles and isHammer and close < slowEMA
+    label.new(bar_index, low - rawATR * 0.1, "🔨", color=color.new(#00e676, 40), textcolor=color.white, style=label.style_none, size=size.tiny)
+if useCandles and isShootingStar and close > slowEMA
+    label.new(bar_index, high + rawATR * 0.1, "💫", color=color.new(#ff1744, 40), textcolor=color.white, style=label.style_none, size=size.tiny)
+if useCandles and isBullEngulfing
+    label.new(bar_index, low - rawATR * 0.1, "ENG▲", color=color.new(#00e676, 10), textcolor=color.white, style=label.style_label_up, size=size.tiny)
+if useCandles and isBearEngulfing
+    label.new(bar_index, high + rawATR * 0.1, "ENG▼", color=color.new(#ff1744, 10), textcolor=color.white, style=label.style_label_down, size=size.tiny)
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                   19. CONFLUENCE SCORING ENGINE                         ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+// --- Bull Score ---
+bull_score = 0.0
+bull_max   = 0.0
+
+bull_max += 20.0
+bull_score += htf_bull ? 20.0 : 0.0
+
+if useRSI
+    bull_max += 15.0
+    bull_score += rsiVal > rsiBullMin ? 15.0 : 0.0
+if useADX
+    bull_max += 15.0
+    bull_score += adxVal > adxThresh ? 15.0 : 0.0
+if useMACD
+    bull_max += 15.0
+    bull_score += macdBull ? 15.0 : 0.0
+if useVolume
+    bull_max += 15.0
+    bull_score += volHigh ? 15.0 : 0.0
+if useVWAP
+    bull_max += 10.0
+    bull_score += close > vwapVal ? 10.0 : 0.0
+if useChop
+    bull_max += 10.0
+    bull_score += not isChoppy ? 10.0 : 0.0
+
+bull_confidence = bull_max > 0 ? (bull_score / bull_max) * 100.0 : 100.0
+
+// --- Bear Score ---
+bear_score = 0.0
+bear_max   = 0.0
+
+bear_max += 20.0
+bear_score += htf_bear ? 20.0 : 0.0
+
+if useRSI
+    bear_max += 15.0
+    bear_score += rsiVal < rsiBearMax ? 15.0 : 0.0
+if useADX
+    bear_max += 15.0
+    bear_score += adxVal > adxThresh ? 15.0 : 0.0
+if useMACD
+    bear_max += 15.0
+    bear_score += macdBear ? 15.0 : 0.0
+if useVolume
+    bear_max += 15.0
+    bear_score += volHigh ? 15.0 : 0.0
+if useVWAP
+    bear_max += 10.0
+    bear_score += close < vwapVal ? 10.0 : 0.0
+if useChop
+    bear_max += 10.0
+    bear_score += not isChoppy ? 10.0 : 0.0
+
+bear_confidence = bear_max > 0 ? (bear_score / bear_max) * 100.0 : 100.0
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                   20. FILTERED SIGNAL LOGIC                             ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+// Add anti-exhaustion and candle structure confirmation
+isValidBullCandle = close > open and bodySize > (rangeSize * 0.3)
+isValidBearCandle = close < open and bodySize > (rangeSize * 0.3)
+
+baseLong  = trendChanged and trend_1m == 1  and close > slowEMA and isValidBullCandle and rsiVal < 75
+baseShort = trendChanged and trend_1m == -1 and close < slowEMA and isValidBearCandle and rsiVal > 25
+
+baseLong  := baseLong  and (not strictMTF or htf_bull)
+baseShort := baseShort and (not strictMTF or htf_bear)
+
+baseLong  := baseLong  and (not useRSI    or rsiVal > rsiBullMin)
+baseLong  := baseLong  and (not useADX    or adxVal > adxThresh)
+baseLong  := baseLong  and (not useMACD   or macdBull)
+baseLong  := baseLong  and (not useVolume or volHigh)
+baseLong  := baseLong  and (not useChop   or not isChoppy)
+baseLong  := baseLong  and (not useKillZone or inKillZone)
+
+baseShort := baseShort and (not useRSI    or rsiVal < rsiBearMax)
+baseShort := baseShort and (not useADX    or adxVal > adxThresh)
+baseShort := baseShort and (not useMACD   or macdBear)
+baseShort := baseShort and (not useVolume or volHigh)
+baseShort := baseShort and (not useChop   or not isChoppy)
+baseShort := baseShort and (not useKillZone or inKillZone)
+
+baseLong  := baseLong  and bull_confidence >= minConfidence
+baseShort := baseShort and bear_confidence >= minConfidence
+
+var int lastSignalDir = 0
+bool isLong  = baseLong  and (not useNoRepeat or lastSignalDir != 1)
+bool isShort = baseShort and (not useNoRepeat or lastSignalDir != -1)
+
+if isLong
+    lastSignalDir := 1
+if isShort
+    lastSignalDir := -1
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║            21. SL / TP / MULTI-TP / TRAILING STOP                       ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
 var float entryPrice = na
 var float slPrice    = na
 var float tpPrice    = na
+var float tp1Price   = na
+var float tp2Price   = na
+var float trailStop  = na
+var int   posDir     = 0
 
 swingLow  = ta.lowest(low, swingLength)
 swingHigh = ta.highest(high, swingLength)
 
 if isLong
     entryPrice := close
-    slPrice    := swingLow[1] 
-    tpPrice    := entryPrice + ((entryPrice - slPrice) * rr_ratio) 
+    
+    // Calculate ATR-based dynamic stop distance
+    max_sl_dist = rawATR * max_sl_atr_mult
+    
+    // Find closest valid SL: swing low, but clamped by max ATR distance so it's never too huge
+    proposed_sl = math.max(swingLow[1], entryPrice - max_sl_dist)
+    
+    // Make sure SL is at least 1 ATR away to avoid noise outs
+    slPrice := math.min(proposed_sl, entryPrice - rawATR)
+    
+    risk       = entryPrice - slPrice
+    tpPrice    := entryPrice + (risk * rr_ratio)
+    tp1Price   := entryPrice + (risk * 1.0)
+    tp2Price   := entryPrice + (risk * 1.5)
+    posDir     := 1
+    trailStop  := close - rawATR * trailMult
 
 if isShort
     entryPrice := close
-    slPrice    := swingHigh[1] 
-    tpPrice    := entryPrice - ((slPrice - entryPrice) * rr_ratio) 
+    
+    // Calculate ATR-based dynamic stop distance
+    max_sl_dist = rawATR * max_sl_atr_mult
+    
+    // Find closest valid SL: swing high, but clamped by max ATR distance
+    proposed_sl = math.min(swingHigh[1], entryPrice + max_sl_dist)
+    
+    // Make sure SL is at least 1 ATR away to avoid noise outs
+    slPrice := math.max(proposed_sl, entryPrice + rawATR)
+    
+    risk       = slPrice - entryPrice
+    tpPrice    := entryPrice - (risk * rr_ratio)
+    tp1Price   := entryPrice - (risk * 1.0)
+    tp2Price   := entryPrice - (risk * 1.5)
+    posDir     := -1
+    trailStop  := close + rawATR * trailMult
 
-// =========================================================================
-// 7. SMC PROJECTION LINES & VISUALS (WITH TRIANGLES)
-// =========================================================================
-buyColor  = color.new(#00ff00, 0)
-sellColor = color.new(#ff0000, 0)
-tpColor   = color.new(#00ff00, 30)
-slColor   = color.new(#ff0000, 30)
+// Trailing stop logic
+if useTrailing and posDir == 1
+    newTrail  = close - rawATR * trailMult
+    trailStop := math.max(nz(trailStop, newTrail), newTrail)
+    if close < trailStop
+        posDir    := 0
+        trailStop := na
 
-plot(baselineEMA, title="Main Blue Line", color=color.new(color.blue, 0), linewidth=3)
+if useTrailing and posDir == -1
+    newTrail  = close + rawATR * trailMult
+    trailStop := math.min(nz(trailStop, newTrail), newTrail)
+    if close > trailStop
+        posDir    := 0
+        trailStop := na
 
-// The Triangles
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║            22. WIN RATE TRACKER (NEW)                                   ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+var int   totalSignals = 0
+var int   wins         = 0
+var int   losses       = 0
+var float lastEntry    = na
+var int   lastDir      = 0
+var float lastTP       = na
+var float lastSL       = na
+
+// Track previous signal outcomes
+if (isLong or isShort) and not na(lastEntry)
+    // Evaluate previous trade
+    if lastDir == 1
+        if high >= lastTP
+            wins += 1
+        else if low <= lastSL
+            losses += 1
+    else if lastDir == -1
+        if low <= lastTP
+            wins += 1
+        else if high >= lastSL
+            losses += 1
+
+if isLong
+    totalSignals += 1
+    lastEntry    := entryPrice
+    lastDir      := 1
+    lastTP       := tpPrice
+    lastSL       := slPrice
+
+if isShort
+    totalSignals += 1
+    lastEntry    := entryPrice
+    lastDir      := -1
+    lastTP       := tpPrice
+    lastSL       := slPrice
+
+winRate = totalSignals > 0 ? (wins * 100.0) / math.max(1, wins + losses) : 0.0
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                   23. PLOTTING — TREND VISUALIZATION                   ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+
+// --- Single clean Baseline EMA ---
+plot(showBaseline ? slowEMA : na, title="Baseline EMA", color=color.new(#42a5f5, 40), linewidth=2)
+
+// --- Local SuperTrend as a clean step-line (the actual trend engine) ---
+stColor = trend_1m == 1 ? color.new(#00e676, 20) : color.new(#ff1744, 20)
+plot(showSuperTrend ? st_1m_val : na, title="SuperTrend", color=stColor, linewidth=2, style=plot.style_stepline)
+
+// --- Human-style Swing Trend Lines (connecting consecutive pivots) ---
+var line swingHighLine = na
+var line swingLowLine  = na
+
+// Draw resistance trend line: prev swing high → current swing high
+if showSwingLines and not na(ph) and not na(prevSwingHigh) and not na(prevSwingHighBar)
+    // Delete old line to keep chart clean (only show the most recent)
+    if not na(swingHighLine)
+        line.delete(swingHighLine)
+    swingHighLine := line.new(
+         prevSwingHighBar, prevSwingHigh,
+         bar_index - pivotRight, ph,
+         color=swingLineColor_hi, width=2, style=line.style_solid,
+         extend=extend.right)
+
+// Draw support trend line: prev swing low → current swing low
+if showSwingLines and not na(pl) and not na(prevSwingLow) and not na(prevSwingLowBar)
+    if not na(swingLowLine)
+        line.delete(swingLowLine)
+    swingLowLine := line.new(
+         prevSwingLowBar, prevSwingLow,
+         bar_index - pivotRight, pl,
+         color=swingLineColor_lo, width=2, style=line.style_solid,
+         extend=extend.right)
+
+// --- Optional MTF Trend Lines (hidden by default) ---
+plot(show_4h ? st_4h_val : na, title="4H Trend", color=trend_4h == 1 ? color.new(color.green, 40) : color.new(color.red, 40), linewidth=2, style=plot.style_stepline)
+plot(show_1h ? st_1h_val : na, title="1H Trend", color=trend_1h == 1 ? color.new(color.green, 20) : color.new(color.red, 20), linewidth=2, style=plot.style_stepline)
+plot(show_15m ? st_15m_val : na, title="15M Trend", color=trend_15m == 1 ? color.new(#00ffaa, 0) : color.new(#ff00aa, 0), linewidth=1, style=plot.style_stepline)
+plot(show_5m ? st_5m_val : na, title="5M Trend", color=trend_5m == 1 ? color.new(#00ffff, 0) : color.new(#ffaa00, 0), linewidth=1, style=plot.style_stepline)
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                   25. PLOTTING — VWAP & TRAILING STOP                  ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+plot(useVWAP ? vwapVal : na, title="Session VWAP", color=color.new(#ab47bc, 50), linewidth=1, style=plot.style_line)
+
+trailColor = posDir == 1 ? color.new(#00e676, 30) : posDir == -1 ? color.new(#ff1744, 30) : na
+plot(useTrailing and posDir != 0 ? trailStop : na, title="Trailing Stop", color=trailColor, linewidth=2, style=plot.style_linebr)
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║            26. PLOTTING — MARKET REGIME BG & BAR COLOR (NEW)           ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+regimeBG = isBullTrend ? color.new(#00e676, 94) : isBearTrend ? color.new(#ff1744, 94) : isMomShift ? color.new(#ff6d00, 94) : color.new(#9e9e9e, 96)
+bgcolor(useRegimeBG ? regimeBG : na, title="Market Regime Background")
+
+regimeBar = isBullTrend ? #00c853 : isBearTrend ? #d50000 : isMomShift ? #ff6d00 : #2196f3
+barcolor(useBarColor ? regimeBar : na, title="Regime Bar Color")
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║            27. PLOTTING — SESSION KILL ZONE BG (NEW)                   ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+kzBG = inLondon ? color.new(#2196f3, 94) : inNY ? color.new(#ff9800, 94) : inAsia ? color.new(#e040fb, 94) : na
+bgcolor(showKZbg and useKillZone ? kzBG : na, title="Kill Zone Background")
+
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                   28. PLOTTING — SIGNALS & SL/TP                        ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+buyColor  = color.new(#00e676, 0)
+sellColor = color.new(#ff1744, 0)
+tpColor   = color.new(#00e676, 30)
+slColor   = color.new(#ff1744, 30)
+tp1Color  = color.new(#76ff03, 50)
+tp2Color  = color.new(#64dd17, 40)
+
 plotshape(isLong,  title="Buy Triangle",  style=shape.triangleup,   location=location.belowbar, color=buyColor,  size=size.small)
 plotshape(isShort, title="Sell Triangle", style=shape.triangledown, location=location.abovebar, color=sellColor, size=size.small)
 
+bullLblColor = bull_confidence >= 80 ? color.new(#00c853, 0) : bull_confidence >= 60 ? color.new(#ffab00, 0) : color.new(#ff6d00, 0)
+bearLblColor = bear_confidence >= 80 ? color.new(#d50000, 0) : bear_confidence >= 60 ? color.new(#ffab00, 0) : color.new(#ff6d00, 0)
+
 if isLong
-    label.new(bar_index, low - ta.atr(14)*1.5, text="BUY", color=buyColor, textcolor=color.white, style=label.style_label_up, size=size.small)
-    line.new(bar_index, tpPrice, bar_index + lineLength, tpPrice, color=tpColor, width=2, style=line.style_solid)
-    label.new(bar_index + lineLength, tpPrice, text="TP", color=color.new(color.black,100), textcolor=tpColor, style=label.style_none, size=size.small)
-    line.new(bar_index, slPrice, bar_index + lineLength, slPrice, color=slColor, width=2, style=line.style_solid)
-    label.new(bar_index + lineLength, slPrice, text="SL", color=color.new(color.black,100), textcolor=slColor, style=label.style_none, size=size.small)
+    confTxt = "BUY " + str.tostring(math.round(bull_confidence)) + "%"
+    label.new(bar_index, low - rawATR * 0.3, text=confTxt, color=bullLblColor, textcolor=color.white, style=label.style_label_up, size=size.small)
+    // Main TP & SL
+    line.new(bar_index, tpPrice, bar_index + 5, tpPrice, color=tpColor, width=2, style=line.style_solid)
+    label.new(bar_index + 5, tpPrice, text="TP " + str.tostring(math.round(tpPrice * 100) / 100), color=color.new(color.black, 100), textcolor=tpColor, style=label.style_none, size=size.small)
+    line.new(bar_index, slPrice, bar_index + 5, slPrice, color=slColor, width=2, style=line.style_solid)
+    label.new(bar_index + 5, slPrice, text="SL " + str.tostring(math.round(slPrice * 100) / 100), color=color.new(color.black, 100), textcolor=slColor, style=label.style_none, size=size.small)
+    // Entry price line
+    line.new(bar_index, entryPrice, bar_index + 5, entryPrice, color=color.new(color.white, 50), width=1, style=line.style_dashed)
+    // Multi-TP
+    if useMultiTP and rr_ratio > 1.0
+        line.new(bar_index, tp1Price, bar_index + 5, tp1Price, color=tp1Color, width=1, style=line.style_dashed)
+        label.new(bar_index + 5, tp1Price, text="TP1", color=color.new(color.black, 100), textcolor=tp1Color, style=label.style_none, size=size.tiny)
+        line.new(bar_index, tp2Price, bar_index + 5, tp2Price, color=tp2Color, width=1, style=line.style_dashed)
+        label.new(bar_index + 5, tp2Price, text="TP2", color=color.new(color.black, 100), textcolor=tp2Color, style=label.style_none, size=size.tiny)
 
 if isShort
-    label.new(bar_index, high + ta.atr(14)*1.5, text="SELL", color=sellColor, textcolor=color.white, style=label.style_label_down, size=size.small)
-    line.new(bar_index, tpPrice, bar_index + lineLength, tpPrice, color=tpColor, width=2, style=line.style_solid)
-    label.new(bar_index + lineLength, tpPrice, text="TP", color=color.new(color.black,100), textcolor=tpColor, style=label.style_none, size=size.small)
-    line.new(bar_index, slPrice, bar_index + lineLength, slPrice, color=slColor, width=2, style=line.style_solid)
-    label.new(bar_index + lineLength, slPrice, text="SL", color=color.new(color.black,100), textcolor=slColor, style=label.style_none, size=size.small)
+    confTxt = "SELL " + str.tostring(math.round(bear_confidence)) + "%"
+    label.new(bar_index, high + rawATR * 0.3, text=confTxt, color=bearLblColor, textcolor=color.white, style=label.style_label_down, size=size.small)
+    line.new(bar_index, tpPrice, bar_index + 5, tpPrice, color=tpColor, width=2, style=line.style_solid)
+    label.new(bar_index + 5, tpPrice, text="TP " + str.tostring(math.round(tpPrice * 100) / 100), color=color.new(color.black, 100), textcolor=tpColor, style=label.style_none, size=size.small)
+    line.new(bar_index, slPrice, bar_index + 5, slPrice, color=slColor, width=2, style=line.style_solid)
+    label.new(bar_index + 5, slPrice, text="SL " + str.tostring(math.round(slPrice * 100) / 100), color=color.new(color.black, 100), textcolor=slColor, style=label.style_none, size=size.small)
+    // Entry price line
+    line.new(bar_index, entryPrice, bar_index + 5, entryPrice, color=color.new(color.white, 50), width=1, style=line.style_dashed)
+    if useMultiTP and rr_ratio > 1.0
+        line.new(bar_index, tp1Price, bar_index + 5, tp1Price, color=tp1Color, width=1, style=line.style_dashed)
+        label.new(bar_index + 5, tp1Price, text="TP1", color=color.new(color.black, 100), textcolor=tp1Color, style=label.style_none, size=size.tiny)
+        line.new(bar_index, tp2Price, bar_index + 5, tp2Price, color=tp2Color, width=1, style=line.style_dashed)
+        label.new(bar_index + 5, tp2Price, text="TP2", color=color.new(color.black, 100), textcolor=tp2Color, style=label.style_none, size=size.tiny)
 
-// =========================================================================
-// 8. DASHBOARD
-// =========================================================================
-var table mtfBoard = table.new(position.top_right, 2, 7, border_width = 1)
-if barstate.islast
-    table.cell(mtfBoard, 0, 0, "Fractal Nexus", text_color=color.white, bgcolor=color.gray)
-    table.cell(mtfBoard, 1, 0, "Status", text_color=color.white, bgcolor=color.gray)
-    table.cell(mtfBoard, 0, 1, "1D", text_color=color.white, bgcolor=color.black)
-    table.cell(mtfBoard, 1, 1, trend_1d == 1 ? "BULL" : "BEAR", text_color=color.white, bgcolor=trend_1d == 1 ? color.green : color.red)
-    table.cell(mtfBoard, 0, 2, "4H", text_color=color.white, bgcolor=color.black)
-    table.cell(mtfBoard, 1, 2, trend_4h == 1 ? "BULL" : "BEAR", text_color=color.white, bgcolor=trend_4h == 1 ? color.green : color.red)
-    table.cell(mtfBoard, 0, 3, "1H", text_color=color.white, bgcolor=color.black)
-    table.cell(mtfBoard, 1, 3, trend_1h == 1 ? "BULL" : "BEAR", text_color=color.white, bgcolor=trend_1h == 1 ? color.green : color.red)
-    table.cell(mtfBoard, 0, 4, "15M", text_color=color.white, bgcolor=color.black)
-    table.cell(mtfBoard, 1, 4, trend_15m == 1 ? "BULL" : "BEAR", text_color=color.white, bgcolor=trend_15m == 1 ? color.green : color.red)
-    table.cell(mtfBoard, 0, 5, "5M", text_color=color.white, bgcolor=color.black)
-    table.cell(mtfBoard, 1, 5, trend_5m == 1 ? "BULL" : "BEAR", text_color=color.white, bgcolor=trend_5m == 1 ? color.green : color.red)
-    table.cell(mtfBoard, 0, 6, "1M", text_color=color.white, bgcolor=color.black)
-    table.cell(mtfBoard, 1, 6, trend_1m == 1 ? "BULL" : "BEAR", text_color=color.white, bgcolor=trend_1m == 1 ? color.green : color.red)
+// ╔═══════════════════════════════════════════════════════════════════════════╗
+// ║                   30. ALERT CONDITIONS                                  ║
+// ╚═══════════════════════════════════════════════════════════════════════════╝
+alertcondition(isLong,                            title="Fractal Nexus — BUY Signal",          message="🟢 FRACTAL NEXUS BUY | {{ticker}} @ {{close}}")
+alertcondition(isShort,                           title="Fractal Nexus — SELL Signal",         message="🔴 FRACTAL NEXUS SELL | {{ticker}} @ {{close}}")
+alertcondition(isLong and bull_confidence >= 80,  title="Fractal Nexus — HIGH CONF BUY",       message="🟢🟢 HIGH CONFIDENCE BUY | {{ticker}} @ {{close}}")
+alertcondition(isShort and bear_confidence >= 80, title="Fractal Nexus — HIGH CONF SELL",      message="🔴🔴 HIGH CONFIDENCE SELL | {{ticker}} @ {{close}}")
+alertcondition(isBOS_bull or isBOS_bear,          title="Fractal Nexus — Break of Structure",  message="⚡ BOS detected on {{ticker}} @ {{close}}")
+alertcondition(isCHoCH_bull or isCHoCH_bear,      title="Fractal Nexus — Change of Character", message="🔄 CHoCH detected on {{ticker}} @ {{close}}")
+alertcondition(bullishDiv or bearishDiv,           title="Fractal Nexus — RSI Divergence",      message="⚠️ RSI Divergence on {{ticker}} @ {{close}}")
+alertcondition(sweepHigh or sweepLow,              title="Fractal Nexus — Liquidity Sweep",     message="💧 Liquidity Sweep on {{ticker}} @ {{close}}")
+alertcondition(bullOB or bearOB,                   title="Fractal Nexus — Order Block",         message="🏦 Order Block formed on {{ticker}} @ {{close}}")
+alertcondition(isBullEngulfing or isBearEngulfing, title="Fractal Nexus — Engulfing Pattern",   message="🕯️ Engulfing candle on {{ticker}} @ {{close}}")
